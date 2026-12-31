@@ -1,0 +1,1 @@
+{"schema":"loop/step/v1","requestId":"resume","scopeRef":"scope","workId":"work","revision":"v1","input":{"snapshot":{"state":"waiting","remainingSteps":3,"wakeAt":"2026-12-23T06:00:00Z"},"event":{"id":"e1","kind":"resume","consumed":false},"now":"2026-12-23T06:05:00Z"}}

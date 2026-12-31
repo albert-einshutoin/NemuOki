@@ -1,0 +1,149 @@
+// Driver for selected, hash-pinned Noodle functions, compiled via stdin by fixed.py.
+// Toy single-stage orders. No scheduler, events, durable store or provider.
+package main
+
+import (
+    "context"
+    "encoding/json"
+    "errors"
+    "fmt"
+    "os"
+    "path/filepath"
+    "regexp"
+    "slices"
+    "strings"
+    "syscall"
+    "time"
+)
+
+type State struct{ Orders map[string]OrderNode }
+type OrderNode struct {
+    Sequence int
+    OrderID string
+    Status OrderLifecycleStatus
+    Stages []StageNode
+    UpdatedAt time.Time
+}
+type StageNode struct {
+    StageIndex int
+    Runtime string
+    Status StageLifecycleStatus
+    Attempts []AttemptNode
+}
+type AttemptNode struct {
+    Status AttemptStatus
+    CompletedAt time.Time
+    Error string
+}
+type processRuntime struct{ runtimeDir, name string }
+type RecoveredSession struct {
+    OrderID, RuntimeName, Reason string
+    SessionHandle *recoveredSessionHandle
+}
+type Stage = StageNode
+type Order struct {
+    ID string
+    Status OrderLifecycleStatus
+    Stages []Stage
+}
+type OrdersFile struct{ Orders []Order }
+const (
+    StageStatusActive = StageRunning
+    StageStatusMerging = StageMerging
+    StageStatusPending = StagePending
+    OrderStatusActive = OrderActive
+)
+
+type quiet struct{}
+func (quiet) Info(...any) {}
+func (quiet) Warn(...any) {}
+type Loop struct {
+    canonical State
+    deps struct {
+        Now func() time.Time
+        Runtimes []*processRuntime
+    }
+    cooks struct {
+        adoptedTargets map[string]string
+        adoptedSessions []string
+    }
+    logger quiet
+    orders OrdersFile
+    degraded bool
+}
+func resolvedRuntimeName(s string) string { return s }
+func activeStageForOrder(o Order) (int,*Stage) { return 0,&o.Stages[0] }
+func (l *Loop) currentOrders() (OrdersFile,error) { return l.orders,nil }
+func (*Loop) classifySystemHard(_, _ string, err error) error { return err }
+func (l *Loop) classifyDegrade(...any) { l.degraded = true }
+func (*Loop) emitEvent(...any) {}
+func (*Loop) trackAdoptedInSummary(*Stage) {}
+func (*Loop) persistCanonicalCheckpoint() error { return nil }
+func (l *Loop) mutateOrdersState(f func(*OrdersFile)(bool,error)) error {
+    _, err := f(&l.orders)
+    return err
+}
+
+func check(err error) {
+    if err != nil { panic(err) }
+}
+
+func main() {
+    name := os.Args[1]
+    root, err := os.MkdirTemp("", "job.")
+    check(err)
+    defer os.RemoveAll(root)
+    sessions := filepath.Join(root,"sessions")
+    count := 1
+    switch name {
+    case "recoverError":
+        check(os.WriteFile(sessions, []byte("blocked"), 0600))
+        count = 0
+    case "noSession","receipt","cancelled":
+        count = 0
+    case "ambiguous":
+        count = 2
+    }
+    for i := 1; i <= count; i++ {
+        dir := filepath.Join(sessions, fmt.Sprintf("s%d",i))
+        check(os.MkdirAll(dir,0700))
+        write := func(file, data string) {
+            check(os.WriteFile(filepath.Join(dir,file), []byte(data),0600))
+        }
+        if name != "missingPID" {
+            write("process.json", fmt.Sprintf(`{"pid":%d}`,os.Getpid()))
+        }
+        if name == "spaced" {
+            write("meta.json",`{"status": "running"}`)
+        } else if name != "missingMeta" {
+            write("meta.json",`{"status":"running"}`)
+        }
+        if name == "wrongOrder" {
+            write("prompt.txt","[order:other]")
+        } else if name != "missingPrompt" {
+            write("prompt.txt","[order:job]")
+        }
+    }
+    l := &Loop{}
+    l.deps.Runtimes = []*processRuntime{{root,"process"}}
+    status := OrderActive
+    if name == "cancelled" { status = OrderCancelled }
+    l.orders.Orders = []Order{{"job",status,[]Stage{{Status:StageRunning}}}}
+    l.canonical.Orders = map[string]OrderNode{"job":{
+        OrderID:"job", Status:status, Stages:[]StageNode{{
+            Status:StageRunning, Attempts:[]AttemptNode{{Status:AttemptRunning}},
+        }},
+    }}
+    check(l.recoverAdoptedSessions(context.Background()))
+    check(l.reconcileStaleDispatchStages())
+    adopted := map[string]struct{}{}
+    for id := range l.cooks.adoptedTargets { adopted[id] = struct{}{} }
+    stage := l.canonical.Orders["job"].Stages[0]
+    check(json.NewEncoder(os.Stdout).Encode(map[string]any{
+        "name":name, "recovered":len(l.cooks.adoptedSessions),
+        "adopted":l.cooks.adoptedTargets["job"], "degraded":l.degraded,
+        "stage":stage.Status, "attempt":stage.Attempts[0].Status,
+        "plan":len(PlanDispatches(l.canonical,1,nil).Candidates),
+        "orders":len(dispatchableStages(l.orders,nil,adopted,nil)),
+    }))
+}
