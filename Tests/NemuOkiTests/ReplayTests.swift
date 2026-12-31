@@ -108,6 +108,82 @@ final class ReplayTests: XCTestCase {
 
     private typealias Pair = (request: Data, response: Data)
 
+    private typealias Cause = ResumePolicy.Cause
+    private let cause = Cause(scopeRef: "s", causeID: "rpc", episodeID: "first")
+
+    func testCauseRequiresSameScopeCauseAndEpisodeAndCompleteEvidence() throws {
+        let rows = [(cause, "w"), (cause, "w")]
+        XCTAssertEqual(try ResumePolicy.assessCause(cause, bindings: rows, complete: true), .existing(workId: "w"))
+        XCTAssertEqual(try ResumePolicy.assessCause(cause, bindings: rows, complete: false), .unknown)
+        XCTAssertEqual(try ResumePolicy.assessCause(cause, bindings: [], complete: false), .unknown)
+        for key in [Cause(scopeRef: "other", causeID: "rpc", episodeID: "first"),
+                    Cause(scopeRef: "s", causeID: "other", episodeID: "first"),
+                    Cause(scopeRef: "s", causeID: "rpc", episodeID: "again")] {
+            XCTAssertEqual(try ResumePolicy.assessCause(key, bindings: rows, complete: true), .unseen)
+        }
+    }
+
+    func testCauseRejectsBothDirectionsOfConflictingAssignment() throws {
+        let next = Cause(scopeRef: "s", causeID: "rpc", episodeID: "next")
+        for conflict in [(cause, "other"), (next, "w")] {
+            for rows in [[(cause, "w"), conflict], [conflict, (cause, "w")]] {
+                XCTAssertThrowsError(try ResumePolicy.assessCause(cause, bindings: rows, complete: true)) {
+                    XCTAssertEqual($0 as? ProductFailure, .denied)
+                }
+            }
+        }
+        let foreign = Cause(scopeRef: "other", causeID: "rpc", episodeID: "next")
+        XCTAssertEqual(try ResumePolicy.assessCause(cause, bindings: [(foreign, "w"), (cause, "w")],
+                                                     complete: true), .existing(workId: "w"))
+    }
+
+    func testCauseValidatesWholeBoundedInput() throws {
+        let bad = Cause(scopeRef: "s", causeID: "K", episodeID: "1")
+        XCTAssertThrowsError(try ResumePolicy.assessCause(bad, bindings: [], complete: false))
+        for row in [(bad, "w"), (cause, ""), (cause, String(repeating: "a", count: 257))] {
+            XCTAssertThrowsError(try ResumePolicy.assessCause(cause, bindings: [(cause, "w"), row], complete: false)) {
+                XCTAssertEqual($0 as? ProductFailure, .invalid)
+            }
+        }
+        var rows = Array(repeating: (cause, "w"), count: 10_000)
+        XCTAssertEqual(try ResumePolicy.assessCause(cause, bindings: rows, complete: true), .existing(workId: "w"))
+        rows.append((cause, "w"))
+        XCTAssertThrowsError(try ResumePolicy.assessCause(cause, bindings: rows, complete: true)) {
+            XCTAssertEqual($0 as? ProductFailure, .limit)
+        }
+    }
+
+    func testReobservedCauseAfterRestartStillTakesFreshInquiryCancelAndLateResult() throws {
+        let initial = State(state: "awaiting_result", remainingSteps: 2, operationRef: "K")
+        let one = State(state: "reconciling", remainingSteps: 1, operationRef: "K")
+        let zero = State(state: "reconciling", remainingSteps: 0, operationRef: "K")
+        let held = State(state: "done", remainingSteps: 0, operationRef: "K")
+        let first = try pair(initial, timeout)
+        let saved: Product.RecoveryCheckpoint = (
+            [(first.request, first.response, "timeout")], try ProductWire.encode(one),
+            ["timeout"], ["t/reconcile"], [])
+        let index = [(cause, "w"), (Cause(scopeRef: "s", causeID: "rpc", episodeID: "second"), "new")]
+        guard case .existing(let work) = try ResumePolicy.assessCause(cause, bindings: index, complete: true)
+        else { return XCTFail("lost work") }
+        var current = saved
+        func append(_ state: State, _ event: Event, _ occurrence: String) throws {
+            let record = try pair(state, event, work: work)
+            current.records.append((record.request, record.response, occurrence))
+        }
+        try append(one, .init(id: "alias", kind: "timeout", consumed: true, operationRef: "K"), "timeout")
+        try append(one, .init(id: "new-wake", kind: "wake", consumed: false), "round2")
+        try append(zero, cancel, "cancel")
+        current.consumed += ["round2", "cancel"]
+        current.pending.append("new-wake/reconcile")
+        current.snapshot = try ProductWire.encode(held)
+        try Product.verifyContinuation(from: saved, to: current, scopeRef: "s", workId: work)
+        let cancelled = current
+        try append(held, accepted, "receipt")
+        current.consumed.append("receipt")
+        current.snapshot = try ProductWire.encode(State(state: "done", remainingSteps: 0))
+        try Product.verifyContinuation(from: cancelled, to: current, scopeRef: "s", workId: work)
+    }
+
     private func pair(_ state: State, _ event: Event, scope: String = "s",
                       work: String = "w", revision: String = "v") throws -> Pair {
         let value = ResumePolicy.Input(snapshot: state, event: event, now: now)
