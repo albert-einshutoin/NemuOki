@@ -18,7 +18,7 @@ NemuOki 単体を開発の正本とする。単体で同じ入力を再生して
 | 同じ操作の照合をホストで集約。時間を分散する案は保留 | [E4](references.md#e4) は144信号から24件。発生源別に重複を除くと72件。[H04](references.md#h01)・[F01、F02](references.md#c01) が示す古い版と集中復帰の危険は残る | 同一操作の競合確定、後続の再照会、別操作の一斉復帰を別々に試す。通知を照会の待ち行列に巻き込まない |
 | 追加チェックポイントと自動移行の判定は保留 | [R06](references.md#r05)・[H06](references.md#h01)・[C01](references.md#c01)。復元量を減らせても書き込みが増え、未観測の旧履歴が残る | 状態1行方式と比較し、復帰目標と保存量を確認する。版の互換性は旧履歴の再生が前提 |
 
-**開発基盤**　[単体の検証入口](../AGENTS.md)に沿って、E18 の回帰5件を含む release XCTest 44件、CLI検査ツール5件、生成型、37件と通信11件、障害再生、README例とZIP同梱物を確認。開発版 [VERSION](../VERSION) と契約版は別管理。PRも未知差分も全件検査する。[arm64 を指定した過去のCI](https://github.com/albert-einshutoin/NemuOki/actions/runs/52981492707)で arm64 ランナーを取得できなかったため、同じ検証を標準の macOS 15 Intel で行う。ローカルの arm64 試験と区別する。必須チェック指定、署名・公証・配布は別工程。
+**開発基盤**　[単体の検証入口](../AGENTS.md)に沿って、E18 の回帰6件を含む release XCTest 45件、CLI検査ツール5件、生成型、37件と通信11件、障害再生、README例とZIP同梱物を確認。開発版 [VERSION](../VERSION) と契約版は別管理。PRも未知差分も全件検査する。[arm64 を指定した過去のCI](https://github.com/albert-einshutoin/NemuOki/actions/runs/52981492707)で arm64 ランナーを取得できなかったため、同じ検証を標準の macOS 15 Intel で行う。ローカルの arm64 試験と区別する。必須チェック指定、署名・公証・配布は別工程。
 
 <a id="recovery-gates"></a>
 ## 応答喪失と復帰の判定条件

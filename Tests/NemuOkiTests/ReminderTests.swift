@@ -109,4 +109,46 @@ final class ReminderTests: XCTestCase {
         XCTAssertThrowsError(try probe(due, last: start, attempts: .max))
         XCTAssertThrowsError(try probe(due, phase: "awaiting_result"))
     }
+
+    func testRestoredReminderRecordKeepsReadSeparateFromResolution() throws {
+        struct Record: Codable {
+            var attempts: Int
+            var last: String?
+            var seen: Bool
+            var resolved: Bool
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nemuoki-reminder-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        func save(_ record: Record) throws {
+            try JSONEncoder().encode(record).write(to: url, options: .atomic)
+        }
+        func load() throws -> Record {
+            try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
+        }
+        func decide(_ record: Record, _ time: String, consumed: Bool = false) throws -> ResumePolicy.Reminder {
+            let event = ResumePolicy.Event(id: "firing", kind: "wake", consumed: consumed)
+            return try probe(time, .approval, deadline: early, last: record.last, attempts: record.attempts,
+                             phase: record.resolved ? "done" : "waiting", event: event)
+        }
+
+        try save(Record(attempts: 0, last: nil, seen: false, resolved: false))
+        XCTAssertEqual(try decide(load(), start), .wait(seconds: 10))
+        XCTAssertEqual(try decide(load(), early), .remind(attempt: 1))
+        try save(Record(attempts: 1, last: early, seen: true, resolved: false))
+        for id in 0..<32 {
+            let restored = try load()
+            XCTAssertTrue(restored.seen, "\(id)")
+            XCTAssertFalse(restored.resolved, "\(id)")
+            XCTAssertEqual(try decide(restored, due), .wait(seconds: 10), "\(id)")
+        }
+        XCTAssertEqual(try decide(load(), early, consumed: true),
+                       .step(.init(state: .init(state: "waiting", remainingSteps: 2),
+                                   request: "none", reason: "duplicate")))
+        XCTAssertEqual(try decide(load(), "2027-01-01T00:01:10Z"), .remind(attempt: 2))
+        try save(Record(attempts: 2, last: "2027-01-01T00:01:10Z", seen: true, resolved: false))
+        XCTAssertEqual(try decide(load(), "2028-01-01T00:00:00Z"), .stopped)
+        try save(Record(attempts: 2, last: "2027-01-01T00:01:10Z", seen: true, resolved: true))
+        XCTAssertEqual(try decide(load(), "2028-01-01T00:00:00Z"), .stopped)
+    }
 }

@@ -32,6 +32,10 @@ precondition(next == .wait(seconds: 300))
 
 成功しても通知・再送の権限は生じない。失敗した配達を別の回として発行しない。稼働セッションは `assessDelivery` で確認し、不明時は照合を維持する。照会間隔は `nextReadDelay`、同じ原因の対応と再入診断は `assessCause` と `assessReentry` を使う。既存の仕事の起床・取消・新事実・受理結果は再通知時刻まで遅らせない。
 
+再起動後は、同じ待機発生IDの確定済み回数と最終通知時刻、最後の確定活動、業務の状態と消費記録を読み戻して再評価する。既読は別の記録であり、回数を減らしたり待機を終了したりしない。別IDの再配達もホストが同じ発火に対応付けて `consumed` を渡す。送信結果が不明なら未照合の元操作参照を渡し、`.step` の照合結果を扱う。期限変更や新事実はホストが確定版で更新してから再評価し、古い候補は配達しない。
+
+手元の[保存と再起動の合成試験](../research/reminder/restart.py)は、使い捨てファイルから回数等を読み戻し、判定ごとに新しいプロセスを起動する。消費状態と未照合の有無は試験側から明示しており、ホストのDB取引・配達・実際の障害復旧は検証しない。[Swift回帰試験](../Tests/NemuOkiTests/ReminderTests.swift)でも保存した回数、既読と解決の分離、期限と上限を確認する。
+
 ## 比較元と採否
 
 - Cookout [learn.md の受信箱](https://github.com/mattpocock/cookout/blob/489f2febaf3f68b7a5fc38ccff5100c1286306d7/docs/learn.md#the-inbox)と[起床処理](https://github.com/mattpocock/cookout/blob/489f2febaf3f68b7a5fc38ccff5100c1286306d7/docs/learn.md#wake-run)では、既読位置と通知、未読メンションの処理が異なる。通常の ack は同じ範囲の以前の項目にも及ぶ。業務単位の消費や結果確定には流用しない。[dueOf](https://github.com/mattpocock/cookout/blob/489f2febaf3f68b7a5fc38ccff5100c1286306d7/app/modules/storage/lib/server/nudges.ts#L97-L119) は活動とスヌーズの遅い方を基準に、[初回3日・次回7日](https://github.com/mattpocock/cookout/blob/489f2febaf3f68b7a5fc38ccff5100c1286306d7/app/modules/inbox/index.ts#L47)を使う。[試験](https://github.com/mattpocock/cookout/blob/489f2febaf3f68b7a5fc38ccff5100c1286306d7/app/modules/sdk/tests/server/nudges.test.ts#L128-L174)にある静かな期間の上限を参考にした。返信で毎回上限が戻ると、機械同士の会話が再通知を生むため、仕事の待機ごとに数える。
@@ -77,6 +81,7 @@ precondition(next == .wait(seconds: 300))
   swiftc -j 1 -swift-version 6 -module-cache-path "$TMPDIR/clang" \
     Sources/NemuOki/*.swift research/reminder/main.swift -o "$TMPDIR/probes"
   python3 -B research/reminder/compare.py
+  python3 -B research/reminder/restart.py
 '
 ```
 
