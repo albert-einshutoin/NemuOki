@@ -20,6 +20,8 @@
 
 [E16　例外待ちの期限と再観測](#e16) に、担当・理由と元操作の境界、予定がない場合と古い場合の比較を記録した。
 
+[E17　端末引継ぎで比較できる範囲](#e17) に、未照合参照と期限・手数の比較、状態が同じまま消費記録が消える反例を記録した。
+
 <a id="r01"></a>
 ## 復元時に何が動くか
 
@@ -427,3 +429,31 @@ let next = try ResumePolicy.exception(input, owner: "queue.1", reason: "review",
 ```
 
 集計は研究記録 `nemuoki-exception-674b12223ee34fbc/results/measurement.json`。Lean の検査は既存の v1 モデルが対象。組込時の期限設定とホストの保存は証明範囲外。
+
+<a id="e17"></a>
+## E17　端末引継ぎで比較できる範囲
+
+2027-01-01 JST、macOS arm64、Swift 6.4.4。合成データのみ。変更前 `2891ee4` の単体呼出と交換応答を基準に、同じ候補を[回帰試験](../Tests/NemuOkiTests/ReplayTests.swift)で比較した。どちらの v1 経路にも従来は前端末の状態を渡さない。履歴全体を持つ場合の [E12](replicas.md) は別の検査である。
+
+| 条件 | 実測 |
+| --- | --- |
+| 期限到来の waiting、元操作 K、残り1手。参照欠落、別ID、ready への変更、期限削除、期限を前後1秒移動、残り2手への増加 | 従来の resume は両経路とも各7/7件を受理。欠落で observe、他6件で reconcile。新しい事前検査は7/7件を拒否 |
+| 未照合の6状態 × 期限の有無 × 手数維持または10万から0へ減少 | 24/24件を受理。逆方向の手数増加12件と、期限の後付け1件を拒否 |
+| 操作なし、ASCII外の同値文字、負の手数、上限超過、未知状態、存在しない日付を元・復元先・両方に配置 | 18/18件が invalid |
+| 未照合の done で状態が同一。消費済み発火を1件削除し、次に対応する末尾イベントも削除 | 2状態の値は一致。確定履歴との比較は台帳だけの欠落で unavailable、履歴ごとの巻戻しで stale |
+
+```swift
+try ResumePolicy.validateHandoff(previous: committed, restored: candidate)
+```
+
+状態遷移や照会要求の生成は行わない。ホストは [担当と連携](design.md#担当と連携) に沿って履歴を別途照合する。同じ誤った記録を両側から渡すと後退は判定できない。実機の移行、保存、台帳接続、長期完結率はこの比較に含まない。
+
+単体の再現は製品ルートで [専用領域](../AGENTS.md) を作成後、次を実行する。`testHandoffRejectsChangesThatAreValidInIsolation` で通常 v1 の両経路と追加検査を同じ候補で比較できる。
+
+```sh
+~/.local/bin/verify-tmp run "$V" swift test -c release --build-system native \
+  --disable-automatic-resolution --jobs 1 --scratch-path "$V/target/swift" \
+  --filter 'ReplayTests.test(Handoff|TrustedOrder)'
+```
+
+研究記録は `nemuoki-handoff-add642f9c9664938/results/measurement.json`。既存の Lean モデルは v1 の遷移が対象。2状態検査の数値は有限の回帰試験による。

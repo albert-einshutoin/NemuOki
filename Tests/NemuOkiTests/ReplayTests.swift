@@ -288,6 +288,66 @@ final class ReplayTests: XCTestCase {
             snapshot: saved, consumed: [], pending: [], delivered: []))
     }
 
+    func testHandoffRejectsChangesThatAreValidInIsolation() throws {
+        let previous = State(state: "waiting", remainingSteps: 1, wakeAt: now, operationRef: "K")
+        let candidates = [
+            State(state: "waiting", remainingSteps: 1, wakeAt: now),
+            State(state: "waiting", remainingSteps: 1, wakeAt: now, operationRef: "other"),
+            State(state: "ready", remainingSteps: 1, wakeAt: now, operationRef: "K"),
+            State(state: "waiting", remainingSteps: 1, operationRef: "K"),
+            State(state: "waiting", remainingSteps: 1, wakeAt: "2026-12-23T05:59:59Z", operationRef: "K"),
+            State(state: "waiting", remainingSteps: 1, wakeAt: "2026-12-23T06:00:01Z", operationRef: "K"),
+            State(state: "waiting", remainingSteps: 2, wakeAt: now, operationRef: "K")
+        ]
+        let event = Event(id: "resume", kind: "resume", consumed: false)
+        let context = ProductContext(requestId: "r", scopeRef: "s", workId: "w", revision: "v")
+        for restored in candidates {
+            let input = ResumePolicy.Input(snapshot: restored, event: event, now: now)
+            // Neither v1 adapter has the earlier device's snapshot.
+            for port in [ProductPort<ResumePolicy>(), ProductPort<ResumePolicy> { Product.respond($0) }] {
+                let result = try port.call(input, context: context)
+                XCTAssertEqual(result.request, restored.operationRef == nil ? "observe" : "reconcile")
+                XCTAssertEqual(result.state.operationRef, restored.operationRef)
+            }
+            XCTAssertThrowsError(try ResumePolicy.validateHandoff(previous: previous, restored: restored)) {
+                XCTAssertEqual($0 as? ProductFailure, restored.operationRef == nil ? .invalid : .stale)
+            }
+        }
+    }
+
+    func testHandoffKeepsPendingWorkEvenWhenClosedOrOutOfSteps() throws {
+        for phase in ["waiting", "ready", "awaiting_result", "reconciling", "paused", "done"] {
+            for wake in [nil, now] {
+                let previous = State(state: phase, remainingSteps: 100_000, wakeAt: wake, operationRef: "K")
+                try ResumePolicy.validateHandoff(previous: previous, restored: previous)
+                var drained = previous
+                drained.remainingSteps = 0
+                try ResumePolicy.validateHandoff(previous: previous, restored: drained)
+                XCTAssertThrowsError(try ResumePolicy.validateHandoff(previous: drained, restored: previous)) {
+                    XCTAssertEqual($0 as? ProductFailure, .stale)
+                }
+            }
+        }
+        let scheduled = State(state: "awaiting_result", remainingSteps: 1, wakeAt: now, operationRef: "K")
+        XCTAssertThrowsError(try ResumePolicy.validateHandoff(previous: start, restored: scheduled))
+    }
+
+    func testHandoffValidatesBothStatesBeforeComparing() {
+        let idle = State(state: "waiting", remainingSteps: 1)
+        for bad in [idle,
+                    State(state: "awaiting_result", remainingSteps: 1, operationRef: "K"),
+                    State(state: "awaiting_result", remainingSteps: -1, operationRef: "K"),
+                    State(state: "awaiting_result", remainingSteps: 100_001, operationRef: "K"),
+                    State(state: "unknown", remainingSteps: 1, operationRef: "K"),
+                    State(state: "waiting", remainingSteps: 1, wakeAt: "2027-02-29T00:00:00Z", operationRef: "K")] {
+            for (previous, restored) in [(bad, start), (start, bad), (bad, bad)] {
+                XCTAssertThrowsError(try ResumePolicy.validateHandoff(previous: previous, restored: restored)) {
+                    XCTAssertEqual($0 as? ProductFailure, .invalid)
+                }
+            }
+        }
+    }
+
     func testContinuationRejectsIndependentCommitsAndReopenedReceipts() throws {
         let state = State(state: "reconciling", remainingSteps: 0, operationRef: "K")
         let first = try pair(start, timeout)
@@ -357,6 +417,18 @@ final class ReplayTests: XCTestCase {
         let first = try entry("first"), second = try entry("second"), alias = try entry("alias", true)
         let cut: Product.RecoveryCheckpoint = (
             [first, alias, second], try ProductWire.encode(closed), ["first", "second"], [], [])
+        // The snapshot is identical even if the latest consumption and its event both disappear.
+        var rollback = cut
+        rollback.consumed.removeLast()
+        let restored = try ProductWire.decode(State.self, from: rollback.snapshot)
+        try ResumePolicy.validateHandoff(previous: closed, restored: restored)
+        XCTAssertThrowsError(try Product.verifyContinuation(from: cut, to: rollback, scopeRef: "s", workId: "w")) {
+            XCTAssertEqual(($0 as? Product.ReplayFailure)?.reason, "unavailable")
+        }
+        rollback.records.removeLast()
+        XCTAssertThrowsError(try Product.verifyContinuation(from: cut, to: rollback, scopeRef: "s", workId: "w")) {
+            XCTAssertEqual(($0 as? Product.ReplayFailure)?.reason, "stale")
+        }
         for changed in [[first, second], [first, second, alias], [second, first, alias]] {
             var other = cut
             other.records = changed
