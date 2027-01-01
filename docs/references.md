@@ -18,6 +18,8 @@
 
 [E15　時計・期限索引・結果照会と復旧](scheduling.md) に、AWS の再試行と分散、RFC 9110、SQLite と時刻処理、正常・中断1万組、Lean の追加3定理、コマンドと限界を記録した。
 
+[E16　例外待ちの期限と再観測](#e16) に、担当・理由と元操作の境界、予定がない場合と古い場合の比較を記録した。
+
 <a id="r01"></a>
 ## 復元時に何が動くか
 
@@ -394,3 +396,34 @@ V=$(~/.local/bin/verify-tmp new) || exit 1
 ```
 
 今回の検証領域は `/Volumes/Satechi/Codex/Verify/v-d9a199cf88a349d0`。研究記録は `/Volumes/Satechi/Codex/Research/nemuoki-apply-20261230-d9a199cf88a349d0/results/`。measurement.json にソースのハッシュ、実行環境、分布、証明・試験結果、探索結果を、ports.json に通常・初回の全生値（ns）と不正例の応答を、replay.json に E6 再測定の324バッチを保存した。
+
+<a id="e16"></a>
+## E16　例外待ちの期限と再観測
+
+2027-01-01 JST、macOS arm64、Swift 6.4.4。合成入力 `suisui-industries-v-415302f68fc84199` の `results/review.md` と `results/matrix.md` では、試験側の規則を含めた30件中12件が例外等の提示に留まった。提示後の放置に関する比較のため、同じ `cases.json`（SHA-256 `3122cd52ea5c3c2875841cbda2efc0ea11855f977da105d43feb09b8566c4b2a`）から仕事IDと業種名だけを読んだ。業種名は集計専用。期待値、証憑、業務規則の入力はない。
+
+[比較プログラム](../research/exception/main.swift)では10業種30件の各IDに独立な `waiting` を3通り与えた。既存の予定は未設定、15:59:59、16:00:00。例外期限は一律16:00:00 UTC、手数2、未照合なし。未消費の `resume` を期限の1秒前と同時刻に別々に評価した。時刻と担当は試験値。
+
+| 入力 | 期限前に observe | 到来時に none | 同じ入力による交換応答との差 |
+| --- | ---: | ---: | ---: |
+| 例外期限を渡さない v1 | 30/90 | 30/90 | 0/180 |
+| `exception` と期限を反映した v1 | 0/90 | 0/90 | 0/180 |
+
+変更前 `2cce863` と変更後の通常 v1 の集計は一致。期限情報が正しい30件では元から差がない。差は入力の期限を揃えた効果で、業種別判断、実際の起床、処理速度、30件の業務完結率を測っていない。元操作の結果が不明な場合は[回帰試験](../Tests/NemuOkiTests/ExceptionTests.swift)で別に確認する。担当・理由の正当性、取消後も残す記録、配達や通知は[ホストの責務](design.md#担当と連携)。
+
+```swift
+let next = try ResumePolicy.exception(input, owner: "queue.1", reason: "review",
+                                      due: "2027-01-01T16:00:00Z")
+```
+
+再現は製品ルートで専用検証領域を作り、`CASES` に上記ファイルの場所を指定する。単体では `[{"id":"sample","industry":"example"}]` のような一意の合成ID配列でも実行できる。1件あたり各時点3条件。
+
+```sh
+~/.local/bin/verify-tmp run "$V" /bin/zsh -eu -c '
+  swiftc -j 1 -swift-version 6 -module-cache-path "$TMPDIR/clang" \
+    Sources/NemuOki/*.swift research/exception/main.swift -o "$TMPDIR/compare"
+  "$TMPDIR/compare" < "$1"
+' exception "$CASES"
+```
+
+集計は研究記録 `nemuoki-exception-674b12223ee34fbc/results/measurement.json`。Lean の検査は既存の v1 モデルが対象。組込時の期限設定とホストの保存は証明範囲外。
