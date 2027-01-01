@@ -201,6 +201,10 @@ scratch and log directories and run `/bin/zsh research/replay/check.zsh`.
 The check compares the public Swift responses with the model at every step and
 checks the declared axiom dependencies. Lean is only needed for this check.
 
+[時計・再照会・中断の検証](docs/scheduling.md) に、10定理の範囲、1万組の障害再生と
+期限索引の測定方法を記載しています。照会間隔の計算は組込側の内部補助で、
+CLI に再試行や永続化の機能はありません。
+
 ## Origin
 
 Extracted from the Suisui working tree on 2026-12-29 (base `1f0d6f8c`, including local changes).

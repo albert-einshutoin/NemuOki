@@ -19,6 +19,9 @@ diff -u - "$VERIFY_LOGS/model.log" <<'EXPECTED'
 'one_charge_per_request' depends on axioms: [propext, Classical.choice]
 'reject_retry' does not depend on any axioms
 'reject_loss' does not depend on any axioms
+'replay_from_checkpoint' depends on axioms: [propext]
+'history_budget' depends on axioms: [propext, Classical.choice, Quot.sound]
+'terminal_absorbs' depends on axioms: [propext, Classical.choice, Quot.sound]
 'restore_result' depends on axioms: [propext, Classical.choice, Quot.sound]
 matched 8255 traces, 10175 steps
 EXPECTED

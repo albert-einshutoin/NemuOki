@@ -197,6 +197,62 @@ theorem reject_loss : ¬ safeUntil dropOnCancel 7 ⟨2, some 7, false, 1⟩
 #print axioms reject_retry
 #print axioms reject_loss
 
+-- Replay preserves every decision tag, including idle and rejected events.
+def play (s : Snapshot) : List Event → Snapshot × List Nat
+  | [] => (s, [])
+  | e :: es =>
+      let out := step s e
+      let rest := play out.1 es
+      (rest.1, out.2 :: rest.2)
+
+theorem replay_from_checkpoint (s : Snapshot) (xs ys : List Event) :
+    play s (xs ++ ys) =
+      ((play (play s xs).1 ys).1, (play s xs).2 ++ (play (play s xs).1 ys).2) := by
+  induction xs generalizing s with
+  | nil => rfl
+  | cons e xs ih => simp only [List.cons_append, play, ih (step s e).1]
+
+def charges (tags : List Nat) : Nat :=
+  (tags.filter fun t => request t == .observe || request t == .reconcile).length
+
+theorem history_budget (s : Snapshot) (es : List Event) :
+    (play s es).1.budget + charges (play s es).2 = s.budget := by
+  induction es generalizing s with
+  | nil => exact Nat.add_zero _
+  | cons e es ih =>
+    have h := one_charge_per_request s e
+    unfold Balanced cost at h
+    specialize ih (step s e).1
+    unfold charges at ih ⊢
+    simp only [play, List.filter_cons]
+    cases hr : request (step s e).2 <;> simp [hr] at h ⊢ <;> omega
+
+-- A late result can clear an operation reference without reopening a closed task.
+theorem terminal_absorbs (s : Snapshot) (e : Event) (closed : s.phase = 5) :
+    (step s e).1.phase = 5 ∧ request (step s e).2 = .idle := by
+  unfold step
+  dsimp only
+  split
+  · exact ⟨closed, rfl⟩
+  split
+  · exact ⟨closed, rfl⟩
+  split
+  · exact ⟨closed, rfl⟩
+  have done : (settled s e).1.phase = 5 ∧ request (settled s e).2 = .idle := by
+    simp [settled, closed]
+    split
+    · rfl
+    split <;> rfl
+  split
+  · exact done
+  split
+  · exact done
+  simp [hold, closed, request]
+
+#print axioms replay_from_checkpoint
+#print axioms history_budget
+#print axioms terminal_absorbs
+
 -- The executable comparison uses only the locally generated, normalized traces.
 def code (s : Snapshot) : Nat :=
   s.phase + 8 * s.op.isSome.toNat + 16 * s.timer.toNat + 32 * s.budget

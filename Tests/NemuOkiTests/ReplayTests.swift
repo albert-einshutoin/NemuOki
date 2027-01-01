@@ -348,6 +348,27 @@ final class ReplayTests: XCTestCase {
         }
     }
 
+    func testTrustedOrderCatchesReorderedOrMissingIdleEventsWithIdenticalState() throws {
+        let closed = State(state: "done", remainingSteps: 0, operationRef: "K")
+        func entry(_ id: String, _ consumed: Bool = false) throws -> ResumePolicy.Replay.Record {
+            let record = try pair(closed, .init(id: id, kind: "wake", consumed: consumed))
+            return (record.request, record.response, consumed ? "first" : id)
+        }
+        let first = try entry("first"), second = try entry("second"), alias = try entry("alias", true)
+        let cut: Product.RecoveryCheckpoint = (
+            [first, alias, second], try ProductWire.encode(closed), ["first", "second"], [], [])
+        for changed in [[first, second], [first, second, alias], [second, first, alias]] {
+            var other = cut
+            other.records = changed
+            // A self-consistent cut alone cannot witness earlier order or an omitted redelivery.
+            try Product.verifyRecovery(changed, scopeRef: "s", workId: "w", snapshot: cut.snapshot,
+                                       consumed: cut.consumed, pending: [], delivered: [])
+            XCTAssertThrowsError(try Product.verifyContinuation(from: cut, to: other, scopeRef: "s", workId: "w")) {
+                XCTAssertEqual(($0 as? Product.ReplayFailure)?.reason, "stale")
+            }
+        }
+    }
+
     func testClosedReplayBounds() throws {
         rejectReplay([], at: 0, "invalid")
         let first = try pair(start, timeout)
