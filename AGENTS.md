@@ -35,4 +35,4 @@ V=$(~/.local/bin/verify-tmp new) || exit 1
 
 専用ビルド先は `$V/target/swift`。検証の一時成果物と継続利用する研究結果を分ける。合成入力だけを使い、実運用の起床、承認、永続化、送信を単体に持ち込まない。
 
-[CI](.github/workflows/ci.yml) の検査名は `verify`。main への push と全PRで実行し、同一PRの古い実行を取り消す。権限は contents の読み取りだけ。公式Actionをコミットで固定し、pipダウンロードだけをキャッシュする。必須チェックの設定はリポジトリ管理側。ローカル検証から hosted CI を起動しない。
+[CI](.github/workflows/ci.yml) の検査名は `verify`。標準の `macos-15-intel` で main への push と全PRに実行し、同一PRの古い実行を取り消す。権限は contents の読み取りだけ。公式Actionをコミットで固定し、pipダウンロードだけをキャッシュする。必須チェックの設定はリポジトリ管理側。ローカル検証から hosted CI を起動しない。Intel の成功を arm64 での実行実績に含めない。
