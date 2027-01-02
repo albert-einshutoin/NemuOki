@@ -38,6 +38,43 @@ final class ReentryTests: XCTestCase {
         XCTAssertEqual(try inspect(records), .none)
     }
 
+    func testProgressDiagnosisDoesNotSuppressReconciliationOrClaimCompletion() throws {
+        let context = ProductContext(requestId: "r", scopeRef: "scope", workId: "work", revision: "v")
+        let next = "review"
+        let idle = ResumePolicy.Event(id: "wake", kind: "wake", consumed: false)
+        let cancel = ResumePolicy.Event(id: "cancel", kind: "cancel", consumed: false)
+        var advanced = twice
+        advanced[3].progress = true
+        var missing = twice
+        missing[3].progress = nil
+        let cases: [(String, [Record], String?, Product.Reentry, String?, Int, ResumePolicy.Event, String, String)] = [
+            ("stalled-pending", twice, next, .stalled, "op", 2, idle, "reconcile", "reconciling"),
+            ("progress-pending", advanced, next, .progressing, "op", 2, idle, "reconcile", "reconciling"),
+            ("unknown-pending", missing, next, .unknown, "op", 2, idle, "reconcile", "reconciling"),
+            ("stalled-no-pending", twice, next, .stalled, nil, 2, idle, "observe", "ready"),
+            ("normal-exit", twice, nil, .none, nil, 2, idle, "observe", "ready"),
+            ("cancel-pending", twice, next, .stalled, "op", 2, cancel, "none", "done"),
+            ("exhausted-pending", twice, next, .stalled, "op", 0, idle, "none", "paused")
+        ]
+        var naiveFalseStops = 0
+        for (name, history, target, verdict, operation, budget, event, request, phase) in cases {
+            XCTAssertEqual(try inspect(history, next: target), verdict, name)
+            // Baseline: stop every repeated cycle regardless of evidence of progress.
+            if target == next && verdict != .stalled { naiveFalseStops += 1 }
+            let input = ResumePolicy.Input(
+                snapshot: .init(state: "ready", remainingSteps: budget, operationRef: operation),
+                event: event, now: "2027-01-01T00:00:00Z")
+            for port in [ProductPort<ResumePolicy>(), ProductPort<ResumePolicy> { Product.respond($0) }] {
+                let output = try port.call(input, context: context)
+                XCTAssertEqual(output.request, request, name)
+                XCTAssertEqual(output.state.state, phase, name)
+                XCTAssertEqual(output.state.operationRef, operation, name)
+                XCTAssertEqual(output.state.remainingSteps, budget - (request == "none" ? 0 : 1), name)
+            }
+        }
+        XCTAssertEqual(naiveFalseStops, 2)
+    }
+
     func testRejectReusedOccurrencesAndMalformedInputEvenOnExit() {
         XCTAssertThrowsError(try inspect(twice + [twice[0]], next: nil)) {
             XCTAssertEqual($0 as? ProductFailure, .stale)
