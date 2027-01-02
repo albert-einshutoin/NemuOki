@@ -383,6 +383,40 @@ final class ReplayTests: XCTestCase {
         }
     }
 
+    func testSameFinalStateDoesNotConcealDifferentPathOrBudgetRefill() throws {
+        let two = State(state: "ready", remainingSteps: 2)
+        let one = State(state: "ready", remainingSteps: 1)
+        let zero = State(state: "ready", remainingSteps: 0)
+        let finished = State(state: "done", remainingSteps: 0)
+        let a = Event(id: "a", kind: "wake", consumed: false)
+        let b = Event(id: "b", kind: "wake", consumed: false)
+        let facts = Event(id: "b", kind: "facts", consumed: false)
+        let end = Event(id: "c", kind: "cancel", consumed: false)
+        let first = try pair(two, a)
+        let normal = try pair(one, b)
+        let changed = try pair(one, facts)
+        let last = try pair(zero, end)
+        let consumed = ["a", "b", "c"]
+        let delivered = ["a/observe", "b/observe"]
+        let snapshot = try ProductWire.encode(finished)
+        let good: Product.RecoveryCheckpoint = (
+            [(first.request, first.response, "a"), (normal.request, normal.response, "b"),
+             (last.request, last.response, "c")], snapshot, consumed, [], delivered)
+        var altered = good
+        altered.records[1] = (changed.request, changed.response, "b")
+        // Both complete checkpoints have the same final state and pass independently.
+        for cut in [good, altered] {
+            try Product.verifyRecovery(cut.records, scopeRef: "s", workId: "w", snapshot: cut.snapshot,
+                                       consumed: cut.consumed, pending: cut.pending, delivered: cut.delivered)
+        }
+        XCTAssertThrowsError(try Product.verifyContinuation(from: good, to: altered, scopeRef: "s", workId: "w")) {
+            XCTAssertEqual(($0 as? Product.ReplayFailure)?.reason, "stale")
+            XCTAssertEqual(($0 as? Product.ReplayFailure)?.index, 1)
+        }
+        let refill = try pair(two, b)
+        rejectReplay([first, refill], at: 1, "stale")
+    }
+
     func testContinuationVerifiesBothCutsAndRejectsMissingSuffix() throws {
         let first = try pair(start, timeout)
         let state = State(state: "reconciling", remainingSteps: 0, operationRef: "K")
