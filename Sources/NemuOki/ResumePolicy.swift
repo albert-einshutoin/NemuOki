@@ -115,6 +115,30 @@ enum ResumePolicy: ProductKernel {
         return try evaluate(bound)
     }
 
+    enum ScheduledWake: Equatable, Sendable {
+        case disabled, expired, incomplete
+        case step(Output)
+    }
+
+    /// The host supplies a verified schedule and the committed occurrence ledger.
+    /// This proposes no external execution and does not replace the host's claim.
+    static func assessScheduledWake(
+        _ input: Input, enabled: Bool, expiresAt: String?, ledgerComplete: Bool
+    ) throws -> ScheduledWake {
+        try validateInput(input)
+        if let expiresAt { try ProductWire.require(ProductWire.utc(expiresAt)) }
+        let event = input.event
+        if (event.kind != "wake" && event.kind != "resume") || event.consumed {
+            return .step(try evaluate(input))
+        }
+        guard ledgerComplete else { return .incomplete }
+        // A disabled or expired schedule still needs a previously attempted operation reconciled.
+        if input.snapshot.operationRef != nil { return .step(try evaluate(input)) }
+        guard enabled else { return .disabled }
+        if let expiresAt, input.now >= expiresAt { return .expired }
+        return .step(try evaluate(input))
+    }
+
     enum WaitReason: String, Sendable {
         case decision, approval, external, invalidated
     }
